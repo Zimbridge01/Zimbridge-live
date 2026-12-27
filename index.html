@@ -13,12 +13,17 @@
 <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-// ===== V21 LIVE - REAL MONEY - FIXED TO DEMO LEVEL =====
+// ===== V22 FIXED - OWNER LOGIN ANY PHONE + OWNER RESET VIA MOTHER DOB + SAFE WALLET SYNC =====
 // Backend pay.js MUST use LIVE endpoints:
 // MTN: https://proxy.momoapi.mtn.com (NOT sandbox.momodeveloper.mtn.com)
 // EcoCash: https://developers.ecocash.co.zw/payment/v1/transactions/amount/ (NO /sandbox/)
 // Netlify Env Vars for LIVE: MOMO_COLL_* + MOMO_DISB_* (LIVE keys) + ECOCASH_* (LIVE) + SUPABASE_SERVICE_ROLE_KEY + EMAILJS_PRIVATE_KEY
-// FIXED V21: Forgot Password via SERVER /.netlify/functions/reset-password + COUNTRY CODE MANUAL + CLEAN POPUPS + NO BACKUP CODE LEAK
+// V22 CHANGES (OWNER ONLY, CUSTOMER UNCHANGED):
+// 1. Owner Login -> /.netlify/functions/owner-auth {action:'login'} - works on ANY phone, SERVICE key checks pass, browser never reads zb_owner_data directly
+// 2. Owner Forgot -> Mother DOB YYYY/MM/DD via /.netlify/functions/owner-auth {action:'reset-via-dob'} - NO email code needed for Owner
+// 3. Owner Wallet (Pay-To / Balances / WhatsApp) -> /.netlify/functions/settings - safe sync to customers, NEVER returns owner pass
+// 4. Customer Forgot -> UNCHANGED, still via /.netlify/functions/reset-password + email code
+// 5. Owner Signup must set Mother DOB once. Format MUST be YYYY/MM/DD e.g. 1965/05/12 - checked exactly.
 const ZB_ENV = "live";
 const SUPABASE_URL = "https://xrpingjobhixpkrersgq.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_AuxGlRzEBIMjOBURFAkkkw_McYrwoYi";
@@ -40,10 +45,11 @@ async function zbLoadSession(){
   return null;
 }
 async function zbOwnerExistsInCloud(){
-  if(!supabaseClient) return !!localStorage.getItem('zb_owner');
+  // V22: Check via safe owner-auth function, NOT direct Supabase read (RLS locked)
   try{
-    const {data} = await supabaseClient.from('zb_owner_data').select('*').eq('id',1).single();
-    if(data && data.data && data.data.owner) return true;
+    let r = await fetch('/.netlify/functions/owner-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'exists'})});
+    let j = await r.json();
+    if(typeof j.exists === 'boolean') return j.exists;
   }catch(e){}
   return !!localStorage.getItem('zb_owner');
 }
@@ -54,6 +60,17 @@ function zbBuildPhone(codeId, numId){
   return code + ' ' + num;
 }
 function zbPhoneDigits(p){ return (p||'').replace(/[^0-9]/g,''); }
+// V22: Mother DOB must be exactly YYYY/MM/DD e.g. 1965/05/12
+function zbValidMotherDob(v){
+  if(!v) return false;
+  v = v.trim();
+  if(!/^\d{4}\/\d{2}\/\d{2}$/.test(v)) return false;
+  let parts = v.split('/'); let y = parseInt(parts[0],10), m = parseInt(parts[1],10), d = parseInt(parts[2],10);
+  if(y < 1900 || y > 2010) return false;
+  if(m < 1 || m > 12) return false;
+  if(d < 1 || d > 31) return false;
+  return true;
+}
 </script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box;font-family:Arial,sans-serif}
@@ -187,10 +204,10 @@ label{font-size:13px;font-weight:700}
 <label>ZW - If Recipient in ZIMBABWE → Customer Pays You Via MTN MoMo (ZAR)</label><input id="payZimLabel" type="text" value="MTN MoMo - +27730843789 - Agreement Mavayiso">
 <label>ZA - If Recipient in SOUTH AFRICA → Customer Pays You Via EcoCash (USD)</label><input id="paySaLabel" type="text" value="EcoCash - +263786196521 - Agreement Mavayiso">
 <button class="btn btn-yellow" style="width:100%" onclick="savePayToNumbers()">💾 Save Pay-To Numbers</button><p id="payToSaved" class="small"></p></div>
-<div class="card" style="border:2px solid #0b1e3a"><h2>☁️ Cloud Sync - V21 LIVE + Supabase Auth</h2><p style="font-size:13px">Users login via Supabase Auth (any phone). Orders sync via Supabase. Payments via Netlify Functions (LIVE endpoints only).</p><p id="zbJsonKeyStatus" class="small">✅ V21 LIVE - Supabase Auth + Netlify Env Vars (LIVE keys) only</p></div>
+<div class="card" style="border:2px solid #0b1e3a"><h2>☁️ Cloud Sync - V22 LIVE + Supabase Auth</h2><p style="font-size:13px">Users login via Supabase Auth (any phone). Orders sync via Supabase. Payments via Netlify Functions (LIVE endpoints only). Owner Wallet syncs via safe /.netlify/functions/settings.</p><p id="zbJsonKeyStatus" class="small">✅ V22 LIVE - Supabase Auth + Netlify Env Vars (LIVE keys) only</p></div>
 <div class="card" style="border:2px solid #25D366"><h2>💰 MTN MoMo & EcoCash Balances (LIVE)</h2><p style="font-size:13px">Real money you have available to send. Changing here updates customers instantly.</p><div id="lowBalanceAlerts"></div><div class="grid" style="margin-top:10px"><div class="bal-card" style="background:#fff3cd"><span>ZA - MTN MoMo - SA</span><b id="momoBalanceShow">R 0.00</b><span id="momoBalanceStatus">Not set yet</span></div><div class="bal-card" style="background:#e8f5e9"><span>ZW - EcoCash - ZIM</span><b id="ecoBalanceShow">$ 0.00</b><span id="ecoBalanceStatus">Not set yet</span></div></div><label style="margin-top:12px">Update MTN MoMo Balance (Rands)</label><input id="momoBalanceInput" type="number" placeholder="e.g. 5000"><label>Update EcoCash Balance (USD)</label><input id="ecoBalanceInput" type="number" placeholder="e.g. 300"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-yellow" style="flex:1" onclick="saveBalances()">💾 Save Balances</button><button class="btn btn-green btn-small" style="flex:1" onclick="topUpBalances()">+ Top Up</button></div><p class="small" style="margin-top:8px">Alert if EcoCash &lt; <b>$100</b> or MoMo &lt; <b>R2000</b>.</p><p id="balanceSavedMsg" class="small"></p></div>
-<div class="card" style="border:2px solid #25D366"><h2>🔑 API Keys - SECURE (Server Only) - V21 LIVE</h2>
-<div style="background:#d4edda;border:2px solid #25D366;border-radius:12px;padding:12px;margin:10px 0;font-size:13px;line-height:1.5">✅ <b>V21 LIVE:</b> No keys in this app. All MTN + EcoCash LIVE keys live ONLY in Netlify → Environment Variables. Supabase ANON key is safe in browser.</div>
+<div class="card" style="border:2px solid #25D366"><h2>🔑 API Keys - SECURE (Server Only) - V22 LIVE</h2>
+<div style="background:#d4edda;border:2px solid #25D366;border-radius:12px;padding:12px;margin:10px 0;font-size:13px;line-height:1.5">✅ <b>V22 LIVE:</b> No keys in this app. All MTN + EcoCash LIVE keys live ONLY in Netlify → Environment Variables. Supabase ANON key is safe in browser.</div>
 <p style="font-size:13px">Backend: <b>https://zimbridge.co.za/.netlify/functions/pay</b> • Supabase: <b>Connected via ANON key</b> • Env: <b>LIVE</b></p><div id="autoModeStatus" style="margin:10px 0"></div>
 <div class="key-box"><h3>1A. ZA - MTN MoMo - COLLECTIONS (LIVE) <span id="momoCollStatus" class="key-status key-no">Checking...</span></h3><p style="font-size:12px;color:#555">Status from server. Set LIVE keys in Netlify Env Vars.</p></div>
 <div class="key-box"><h3>1B. ZA - MTN MoMo - DISBURSEMENTS (LIVE) <span id="momoDisbStatus" class="key-status key-no">Checking...</span></h3><p style="font-size:12px;color:#555">Status from server. Set LIVE keys in Netlify Env Vars.</p></div>
@@ -206,7 +223,7 @@ label{font-size:13px;font-weight:700}
 </div>
 </div>
 <div id="custLogin" class="modal"><div class="card" style="width:100%;max-width:380px;max-height:90vh;overflow:auto"><h2>Customer Account</h2><div class="tab"><button id="custTabLogin" class="active" onclick="custSwitchTab('login')">Login</button><button id="custTabSignup" onclick="custSwitchTab('signup')">Sign Up</button></div><div id="custLoginForm"><input id="custLoginEmail" type="email" placeholder="Email"><input id="custLoginPass" type="password" placeholder="Password"><button class="btn btn-yellow" style="width:100%" onclick="doCustLogin()">Login</button><button class="link" onclick="custSwitchTab('forgot')">Forgot Password? Get code</button></div><div id="custSignupForm" class="hidden"><input id="custSignupName" type="text" placeholder="Full name"><input id="custSignupEmail" type="email" placeholder="Email"><label style="display:block;margin-top:6px">WhatsApp Number - for verification</label><div class="phone-row"><select id="custSignupCode"><option value="+27">ZA +27 South Africa</option><option value="+263">ZW +263 Zimbabwe</option><option value="+260">ZM +260 Zambia</option><option value="+258">MZ +258 Mozambique</option><option value="+264">NA +264 Namibia</option><option value="+267">BW +267 Botswana</option><option value="+44">GB +44 UK</option><option value="+1">US +1 USA</option></select><input id="custSignupWhatsApp" type="tel" placeholder="e.g. 771234567"></div><p class="phone-hint">Select your country code yourself, then type your number yourself. Leave out the first 0 — e.g. 771234567. We do not change what you type.</p><input id="custSignupPass" type="password" placeholder="Create password (min 6 chars)"><input id="custSignupPass2" type="password" placeholder="Confirm password"><button class="btn btn-yellow" style="width:100%" onclick="doCustSignup()">Create Account</button></div><div id="custForgotForm" class="hidden"><input id="custForgotEmail" type="email" placeholder="Your email"><button class="btn btn-yellow" style="width:100%" onclick="sendCustResetCode()">Send Verification Code to Email</button><p class="small" style="margin-top:6px">Email codes: 10 tries max, then WhatsApp verify only.</p><div id="custForgotCodeArea" class="hidden"><input id="custResetCode" type="text" placeholder="Enter 6-digit code from EMAIL"><input id="custResetNewPass" type="password" placeholder="New password"><button class="btn btn-yellow" style="width:100%" onclick="verifyCustResetCode()">Verify & Reset</button><button class="btn btn-green" style="width:100%;margin-top:6px" onclick="custForgotViaWhatsApp()">💬 Verify via WhatsApp Instead</button></div><button class="link" onclick="custSwitchTab('login')">← Back to Login</button></div><button class="btn" style="width:100%;margin-top:10px" onclick="closeCustLogin()">Cancel</button></div></div>
-<div id="ownerLogin" class="modal"><div class="card" style="width:100%;max-width:380px;max-height:90vh;overflow:auto"><h2>Owner Wallet</h2><p class="small">🔒 Only 1 owner allowed. If owner exists, use Login.</p><div class="tab"><button id="tabLogin" class="active" onclick="switchTab('login')">Login</button><button id="tabSignup" onclick="switchTab('signup')">Sign Up</button></div><div id="loginForm"><input id="loginEmail" type="email" placeholder="Owner email"><input id="loginPass" type="password" placeholder="Password"><button class="btn btn-yellow" style="width:100%" onclick="doOwnerLogin()">Login</button><button class="link" onclick="showForgot()">Forgot Password? Get code</button></div><div id="signupForm" class="hidden"><input id="signupName" type="text" placeholder="Full name"><input id="signupEmail" type="email" placeholder="Email"><label style="display:block;margin-top:6px">WhatsApp Number - for verification</label><div class="phone-row"><select id="signupCode"><option value="+27">ZA +27 South Africa</option><option value="+263">ZW +263 Zimbabwe</option><option value="+260">ZM +260 Zambia</option><option value="+258">MZ +258 Mozambique</option><option value="+264">NA +264 Namibia</option><option value="+267">BW +267 Botswana</option><option value="+44">GB +44 UK</option><option value="+1">US +1 USA</option></select><input id="signupPhone" type="tel" placeholder="e.g. 771234567"></div><p class="phone-hint">Select your country code yourself, then type your number yourself. Leave out the first 0 — e.g. 771234567. We do not change what you type.</p><input id="signupPass" type="password" placeholder="Create password (min 6 chars)"><input id="signupPass2" type="password" placeholder="Confirm password"><button class="btn btn-yellow" style="width:100%" onclick="doOwnerSignup()">Create Owner Account</button></div><div id="forgotForm" class="hidden"><input id="forgotEmail" type="email" placeholder="Owner email"><button class="btn btn-yellow" style="width:100%" onclick="sendResetCode()">Send Verification Code to Email</button><p class="small" style="margin-top:6px">Email codes: 10 tries max, then WhatsApp verify only.</p><div id="codeArea" class="hidden"><input id="resetCode" type="text" placeholder="Enter 6-digit code from EMAIL"><input id="resetNewPass" type="password" placeholder="New password"><button class="btn btn-yellow" style="width:100%" onclick="verifyResetCode()">Verify & Reset</button><button class="btn btn-green" style="width:100%;margin-top:6px" onclick="ownerForgotViaWhatsApp()">💬 Verify via WhatsApp Instead</button></div><button class="link" onclick="backToLogin()">← Back to Login</button></div><button class="btn" style="width:100%;margin-top:10px" onclick="closeOwnerLogin()">Cancel</button></div></div>
+<div id="ownerLogin" class="modal"><div class="card" style="width:100%;max-width:380px;max-height:90vh;overflow:auto"><h2>Owner Wallet</h2><p class="small">🔒 Only 1 owner allowed. If owner exists, use Login.</p><div class="tab"><button id="tabLogin" class="active" onclick="switchTab('login')">Login</button><button id="tabSignup" onclick="switchTab('signup')">Sign Up</button></div><div id="loginForm"><input id="loginEmail" type="email" placeholder="Owner email"><input id="loginPass" type="password" placeholder="Password"><button class="btn btn-yellow" style="width:100%" onclick="doOwnerLogin()">Login</button><button class="link" onclick="showForgot()">Forgot Password? Use Mother's DOB</button></div><div id="signupForm" class="hidden"><input id="signupName" type="text" placeholder="Full name"><input id="signupEmail" type="email" placeholder="Email"><label style="display:block;margin-top:6px">WhatsApp Number - for verification</label><div class="phone-row"><select id="signupCode"><option value="+27">ZA +27 South Africa</option><option value="+263">ZW +263 Zimbabwe</option><option value="+260">ZM +260 Zambia</option><option value="+258">MZ +258 Mozambique</option><option value="+264">NA +264 Namibia</option><option value="+267">BW +267 Botswana</option><option value="+44">GB +44 UK</option><option value="+1">US +1 USA</option></select><input id="signupPhone" type="tel" placeholder="e.g. 771234567"></div><p class="phone-hint">Select your country code yourself, then type your number yourself. Leave out the first 0 — e.g. 771234567. We do not change what you type.</p><input id="signupPass" type="password" placeholder="Create password (min 6 chars)"><input id="signupPass2" type="password" placeholder="Confirm password"><label style="display:block;margin-top:10px">🔒 Security Question - Mother's Date of Birth - FOR PASSWORD RECOVERY ONLY</label><input id="signupMotherDob" type="text" placeholder="YYYY/MM/DD e.g. 1965/05/12"><p class="phone-hint">Type EXACTLY as YYYY/MM/DD with / slashes. You will need this exact format to reset password on any phone. Keep it secret.</p><button class="btn btn-yellow" style="width:100%" onclick="doOwnerSignup()">Create Owner Account</button></div><div id="forgotForm" class="hidden"><h3 style="font-size:16px;margin-bottom:6px">Owner Reset - No Email Code Needed</h3><p class="small" style="margin-bottom:8px">Answer Mother's DOB exactly as you set it at Sign Up: YYYY/MM/DD</p><input id="forgotEmail" type="email" placeholder="Owner email"><input id="forgotMotherDob" type="text" placeholder="Mother's DOB - YYYY/MM/DD e.g. 1965/05/12"><input id="forgotNewPassDob" type="password" placeholder="New password (min 6 chars)"><button class="btn btn-yellow" style="width:100%" onclick="verifyOwnerResetViaDob()">Reset Password with Mother's DOB</button><div style="border-top:1px dashed #ddd;margin:12px 0;padding-top:10px"><p class="small">Or use old email code method:</p><button class="btn" style="width:100%;margin-top:6px" onclick="sendResetCode()">Send Verification Code to Email</button></div><div id="codeArea" class="hidden"><input id="resetCode" type="text" placeholder="Enter 6-digit code from EMAIL"><input id="resetNewPass" type="password" placeholder="New password"><button class="btn btn-yellow" style="width:100%" onclick="verifyResetCode()">Verify & Reset</button><button class="btn btn-green" style="width:100%;margin-top:6px" onclick="ownerForgotViaWhatsApp()">💬 Verify via WhatsApp Instead</button></div><button class="link" onclick="backToLogin()">← Back to Login</button></div><button class="btn" style="width:100%;margin-top:10px" onclick="closeOwnerLogin()">Cancel</button></div></div>
 <div id="receiptModal" class="modal"><div class="card" style="width:100%;max-width:400px;max-height:90vh;overflow:auto;text-align:center"><div style="font-size:28px;font-weight:900">Zim<span style="color:#ffb700">Bridge</span></div><p class="small">www.zimbridge.co.za • Westonaria</p><hr style="margin:10px 0;border:1px dashed #ddd"><div id="receiptBody" style="text-align:left;font-size:14px;line-height:1.7"></div><div id="receiptPayTo" class="payto" style="text-align:left"></div><div id="receiptPaidStamp" style="font-size:22px;font-weight:900;margin:10px 0"></div><button id="receiptWhatsAppBtn" class="btn btn-green" style="width:100%;display:none" onclick="sendProofForCurrentReceipt()">💬 Send Proof on WhatsApp</button><button class="btn btn-yellow" style="width:100%;margin-top:8px" onclick="printReceipt()">🖨️ Print / Save Receipt</button><button class="btn" style="width:100%;margin-top:8px" onclick="closeReceipt()">Close</button></div></div>
 <div id="autoPayModal" class="modal"><div class="card" style="width:100%;max-width:400px;text-align:center"><div id="autoPayTitle" style="font-size:22px;font-weight:900">Pay with MTN MoMo</div><p class="small" id="autoPaySub">You will approve on your phone - REAL MONEY</p><div id="autoPayDetail" style="background:#f6f7fb;padding:12px;border-radius:10px;margin:12px 0;font-size:14px;line-height:1.6;text-align:left"></div><div id="autoPayTo" class="payto"></div><label id="autoPayLabel">YOUR Number - You Pay From (Payer)</label><input id="autoPayPhone" type="tel" placeholder="e.g. 0781234567 / 0771234567"><p class="small" style="color:#b77900">⚠️ REAL MONEY: This is YOUR real number. Enter PIN only if you agree to pay this amount.</p><button class="btn btn-green" style="width:100%" onclick="confirmAutoPay()">Pay Now →</button><p class="small" style="margin-top:8px">A prompt will come to YOUR phone. Enter your PIN to approve.</p><button class="btn" style="width:100%;margin-top:8px" onclick="closeAutoPay()">Cancel</button></div></div>
 <div class="footer">© 2026 ZimBridge • www.zimbridge.co.za • Westonaria • South Africa ↔ Zimbabwe<br><span id="footerWhatsApp">Support via WhatsApp</span><br><span style="font-size:11px">Business Email: amavayiso@gmail.com</span></div>
@@ -219,24 +236,53 @@ function showToast(m){document.getElementById('toastMsg').innerText=m;document.g
 function hideToast(){document.getElementById('toast').classList.remove('show')}
 const EMAILJS_SERVICE="service_uzg4zyo";const EMAILJS_TEMPLATE="template_xoe2ztx";const EMAILJS_PUBLIC_KEY="LY_dPXxLAvl10y7Oo";
 async function sendEmailCode(toEmail,code){try{await emailjs.send(EMAILJS_SERVICE,EMAILJS_TEMPLATE,{code:code,to_email:toEmail},EMAILJS_PUBLIC_KEY);return{ok:true}}catch(err){return{ok:false}}}
+// ===== V22 SAFE SETTINGS SYNC - Owner Wallet -> Customers, via Netlify function =====
+async function loadSafeSettings(){
+  try{
+    let r=await fetch('/.netlify/functions/settings'); let j=await r.json();
+    if(j.ok && j.settings){
+      // Apply to localStorage so getPayToNumbers() / getBalances() / getWhatsApp() pick it up
+      try{
+        if(j.settings.payto) localStorage.setItem('zb_payto', JSON.stringify({zim: j.settings.payto.zim || j.settings.payto['1'] || '', sa: j.settings.payto.sa || j.settings.payto['2'] || ''}));
+        if(j.settings.balances) localStorage.setItem('zb_balances', JSON.stringify(j.settings.balances));
+        if(j.settings.whatsapp) localStorage.setItem('zb_whatsapp', j.settings.whatsapp);
+        if(j.settings.businessEmail) localStorage.setItem('zb_businessEmail', j.settings.businessEmail);
+        if(j.settings.businessPhone) localStorage.setItem('zb_businessPhone', j.settings.businessPhone);
+        if(j.settings.businessAddress) localStorage.setItem('zb_businessAddress', j.settings.businessAddress);
+      }catch(e){}
+      if(typeof updatePayToBox==='function') updatePayToBox();
+      if(typeof updateBalanceUI==='function') updateBalanceUI();
+      if(typeof updateWhatsAppButtons==='function') updateWhatsAppButtons();
+      return j.settings;
+    }
+  }catch(e){ console.log('settings load failed', e); }
+  return null;
+}
+async function saveSafeSettings(newSettings){
+  try{
+    let owner={}; try{ owner=JSON.parse(localStorage.getItem('zb_owner')||'{}'); }catch(e){}
+    let r=await fetch('/.netlify/functions/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ownerEmail:owner.email,ownerPass:owner.pass,settings:newSettings})});
+    let j=await r.json(); if(!j.ok) showToast(j.error||'Save failed'); return j;
+  }catch(e){ showToast('Save failed: '+e.message); return {ok:false}; }
+}
 function getPayToNumbers(){try{let s=JSON.parse(localStorage.getItem('zb_payto')||"{}");return{zim:s.zim||"MTN MoMo - +27730843789 - Agreement Mavayiso",sa:s.sa||"EcoCash - +263786196521 - Agreement Mavayiso"}}catch(e){return{zim:"MTN MoMo - +27730843789 - Agreement Mavayiso",sa:"EcoCash - +263786196521 - Agreement Mavayiso"}}}
 function getPayTo(dest){let n=getPayToNumbers();return dest==='south_africa'?n.sa:n.zim}
 function updatePayToBox(){let dest=document.getElementById('destination')?.value||'zimbabwe';let box=document.getElementById('payToBox');if(!box)return;let payText=dest==='south_africa'?'Pay USD via EcoCash (Zim) - Then send proof':'Pay ZAR via MTN MoMo (SA) - Then send proof';box.innerHTML='💳 <b>PAY TO:</b><br><b>'+getPayTo(dest)+'</b><br><span style="font-size:12px;color:#555">'+payText+'</span>'}
-function savePayToNumbers(){let zim=document.getElementById('payZimLabel').value.trim();let sa=document.getElementById('paySaLabel').value.trim();localStorage.setItem('zb_payto',JSON.stringify({zim:zim,sa:sa}));localStorage.setItem('zb_businessEmail', document.getElementById('ownerBusinessEmail')?.value||'amavayiso@gmail.com');localStorage.setItem('zb_businessPhone', document.getElementById('ownerBusinessPhone')?.value||'');localStorage.setItem('zb_businessAddress', document.getElementById('ownerBusinessAddress')?.value||'646 15th Street, Simunye, Westonaria, Gauteng');updatePayToBox();document.getElementById('payToSaved').innerText='✅ Saved!';showToast('Pay-To saved!');try{zbCloudPush(getOrders())}catch(e){}}
+async function savePayToNumbers(){let zim=document.getElementById('payZimLabel').value.trim();let sa=document.getElementById('paySaLabel').value.trim();localStorage.setItem('zb_payto',JSON.stringify({zim:zim,sa:sa}));localStorage.setItem('zb_businessEmail', document.getElementById('ownerBusinessEmail')?.value||'amavayiso@gmail.com');localStorage.setItem('zb_businessPhone', document.getElementById('ownerBusinessPhone')?.value||'');localStorage.setItem('zb_businessAddress', document.getElementById('ownerBusinessAddress')?.value||'646 15th Street, Simunye, Westonaria, Gauteng');updatePayToBox();document.getElementById('payToSaved').innerText='✅ Saved!';showToast('Pay-To saved! Syncing to customers safely...');try{ await saveSafeSettings({payto:{zim:zim,sa:sa}, businessEmail:document.getElementById('ownerBusinessEmail')?.value||'', businessPhone:document.getElementById('ownerBusinessPhone')?.value||'', businessAddress:document.getElementById('ownerBusinessAddress')?.value||''}); }catch(e){} try{zbCloudPush(getOrders())}catch(e){}}
 function loadPayToToForm(){let n=getPayToNumbers();let a=document.getElementById('payZimLabel');if(a)a.value=n.zim;let b=document.getElementById('paySaLabel');if(b)b.value=n.sa;let em=document.getElementById('ownerBusinessEmail'); if(em) em.value=localStorage.getItem('zb_businessEmail')||'amavayiso@gmail.com';let ph=document.getElementById('ownerBusinessPhone'); if(ph) ph.value=localStorage.getItem('zb_businessPhone')||'';let ad=document.getElementById('ownerBusinessAddress'); if(ad) ad.value=localStorage.getItem('zb_businessAddress')||'646 15th Street, Simunye, Westonaria, Gauteng';}
 function getBalances(){try{let b=JSON.parse(localStorage.getItem('zb_balances')||"{}");return{momo:parseFloat(b.momo||0),ecocash:parseFloat(b.ecocash||0)}}catch(e){return{momo:0,ecocash:0}}}
 function setBalances(m,e){localStorage.setItem('zb_balances',JSON.stringify({momo:m,ecocash:e,updated:Date.now()}))}
 function updateBalanceUI(){let b=getBalances();let m=document.getElementById('momoBalanceShow');if(m)m.innerText='R '+b.momo.toFixed(2);let e=document.getElementById('ecoBalanceShow');if(e)e.innerText='$ '+b.ecocash.toFixed(2);let ms=document.getElementById('momoBalanceStatus');if(ms)ms.innerHTML=b.momo<2000?'<b style="color:#c00">⚠️ LOW - Below R2000</b>':'<span style="color:#155724">✅ Healthy</span>';let es=document.getElementById('ecoBalanceStatus');if(es)es.innerHTML=b.ecocash<100?'<b style="color:#c00">⚠️ LOW - Below $100</b>':'<span style="color:#155724">✅ Healthy</span>';let a=document.getElementById('lowBalanceAlerts');if(a){let h='';if(b.ecocash<100)h+='<div class="status low-alert">⚠️ EcoCash LOW $ '+b.ecocash.toFixed(2)+'</div>';if(b.momo<2000)h+='<div class="status low-alert">⚠️ MoMo LOW R '+b.momo.toFixed(2)+'</div>';if(!h)h='<div class="status online">✅ Balances healthy</div>';a.innerHTML=h}updateAvailBox()}
-function saveBalances(){let mv=parseFloat(document.getElementById('momoBalanceInput').value);let ev=parseFloat(document.getElementById('ecoBalanceInput').value);let c=getBalances();let nm=isNaN(mv)?c.momo:mv;let ne=isNaN(ev)?c.ecocash:ev;setBalances(nm,ne);document.getElementById('momoBalanceInput').value='';document.getElementById('ecoBalanceInput').value='';updateBalanceUI();document.getElementById('balanceSavedMsg').innerText='✅ Saved: MoMo R '+nm.toFixed(2)+' • EcoCash $ '+ne.toFixed(2);showToast('Balances saved!');try{zbCloudPush(getOrders())}catch(e){}}
-function topUpBalances(){let ma=parseFloat(document.getElementById('momoBalanceInput').value);let ea=parseFloat(document.getElementById('ecoBalanceInput').value);let c=getBalances();let nm=c.momo+(isNaN(ma)?0:ma);let ne=c.ecocash+(isNaN(ea)?0:ea);if(isNaN(ma)&&isNaN(ea)){showToast('Enter amount to add');return}setBalances(nm,ne);document.getElementById('momoBalanceInput').value='';document.getElementById('ecoBalanceInput').value='';updateBalanceUI();showToast('Topped up!');try{zbCloudPush(getOrders())}catch(e){}}
+async function saveBalances(){let mv=parseFloat(document.getElementById('momoBalanceInput').value);let ev=parseFloat(document.getElementById('ecoBalanceInput').value);let c=getBalances();let nm=isNaN(mv)?c.momo:mv;let ne=isNaN(ev)?c.ecocash:ev;setBalances(nm,ne);document.getElementById('momoBalanceInput').value='';document.getElementById('ecoBalanceInput').value='';updateBalanceUI();document.getElementById('balanceSavedMsg').innerText='✅ Saved: MoMo R '+nm.toFixed(2)+' • EcoCash $ '+ne.toFixed(2);showToast('Balances saved! Syncing to customers safely...');try{ await saveSafeSettings({balances:{momo:nm,ecocash:ne}}); }catch(e){} try{zbCloudPush(getOrders())}catch(e){}}
+async function topUpBalances(){let ma=parseFloat(document.getElementById('momoBalanceInput').value);let ea=parseFloat(document.getElementById('ecoBalanceInput').value);let c=getBalances();let nm=c.momo+(isNaN(ma)?0:ma);let ne=c.ecocash+(isNaN(ea)?0:ea);if(isNaN(ma)&&isNaN(ea)){showToast('Enter amount to add');return}setBalances(nm,ne);document.getElementById('momoBalanceInput').value='';document.getElementById('ecoBalanceInput').value='';updateBalanceUI();showToast('Topped up! Syncing...');try{ await saveSafeSettings({balances:{momo:nm,ecocash:ne}}); }catch(e){} try{zbCloudPush(getOrders())}catch(e){}}
 function updateAvailBox(){let b=getBalances();let dest=document.getElementById('destination')?.value||'zimbabwe';let box=document.getElementById('availBox');if(!box)return;if(dest==='south_africa'){box.innerHTML='✅ Available to send to SA via MTN MoMo: <b>R '+b.momo.toFixed(2)+'</b>'}else{box.innerHTML='✅ Available to send to Zim via EcoCash: <b>$ '+b.ecocash.toFixed(2)+' USD</b>'}}
 let ZB_SERVER_STATUS={momoOk:false,ecoOk:false,auto:false,backendOk:true};
 async function refreshServerStatus(){try{let r=await fetch('/.netlify/functions/status');let j=await r.json();ZB_SERVER_STATUS=j;}catch(e){ZB_SERVER_STATUS={momoOk:false,ecoOk:false,auto:false,backendOk:false};}updateModeUI();}
 function getApiKeys(){return{backendUrl:"https://zimbridge.co.za/.netlify/functions/pay"};}
 function isAutoMode(){return{momoOk:ZB_SERVER_STATUS.momoOk,momoCollOk:ZB_SERVER_STATUS.momoOk,momoDisbOk:ZB_SERVER_STATUS.momoOk,ecoOk:ZB_SERVER_STATUS.ecoOk,auto:ZB_SERVER_STATUS.auto,backendOk:ZB_SERVER_STATUS.backendOk};}
 function loadApiKeysToForm(){refreshServerStatus();}
-function saveApiKeys(){showToast('V21 LIVE: Keys are in Netlify Env Vars only.');refreshServerStatus();}
-function clearApiKeys(){showToast('V21 LIVE: Keys are in Netlify Env Vars only.');}
+function saveApiKeys(){showToast('V22 LIVE: Keys are in Netlify Env Vars only.');refreshServerStatus();}
+function clearApiKeys(){showToast('V22 LIVE: Keys are in Netlify Env Vars only.');}
 async function testApiKeys(){await refreshServerStatus();let s=isAutoMode();let r=document.getElementById('apiTestResult');if(r)r.innerText='LIVE Server: MoMo '+(s.momoOk?'✅ CONNECTED':'❌ NOT SET')+' • EcoCash '+(s.ecoOk?'✅ CONNECTED':'❌ NOT SET')+' • Auto '+(s.auto?'✅ ON':'🟡 MANUAL');}
 function updateModeUI(){let s=isAutoMode();let badge=document.getElementById('systemModeBadge');let backend=document.getElementById('backendStatus');let ob=document.getElementById('ownerModeBadge');let ab=document.getElementById('autoModeStatus');if(s.auto){if(badge)badge.innerHTML='<span class="status online" style="display:inline-block">🟢 AUTOMATIC MODE - Pay with MoMo / EcoCash</span>';if(backend){backend.className='status online';backend.innerText='● AUTOMATIC MODE - Pay with MoMo / EcoCash'}if(ob)ob.innerHTML='<span style="background:#25D366;color:#fff;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700">🟢 AUTOMATIC MODE ON</span>';if(ab)ab.innerHTML='<div class="status online">🟢 AUTOMATIC - Pay with MoMo / EcoCash (Server).</div>'}else{if(badge)badge.innerHTML='<span class="status offline" style="display:inline-block">● Payments Verified by Agent - Automatic Coming Soon</span>';if(backend){backend.className='status offline';backend.innerText='● Payments Verified by Agent - Automatic Coming Soon'}if(ob)ob.innerHTML='<span style="background:#ffb700;color:#111;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700">🟡 MANUAL MODE</span>';if(ab)ab.innerHTML='<div class="status offline">🟡 MANUAL - Customer sends proof on WhatsApp. Set LIVE keys in Netlify Env Vars to go Automatic.</div>'}let moC=document.getElementById('momoCollStatus');if(moC){moC.className='key-status '+(s.momoCollOk?'key-ok':'key-no');moC.innerText=s.momoCollOk?'✅ CONNECTED (Server LIVE)':'❌ NOT SET (Netlify Env)'}let moD=document.getElementById('momoDisbStatus');if(moD){moD.className='key-status '+(s.momoDisbOk?'key-ok':'key-no');moD.innerText=s.momoDisbOk?'✅ CONNECTED (Server LIVE)':'❌ NOT SET (Netlify Env)'}let eo=document.getElementById('ecocashStatus');if(eo){eo.className='key-status '+(s.ecoOk?'key-ok':'key-no');eo.innerText=s.ecoOk?'✅ CONNECTED (Server LIVE)':'❌ NOT SET (Netlify Env)'}let bo=document.getElementById('backendStatus2');if(bo){bo.className='key-status '+(s.backendOk?'key-ok':'key-no');bo.innerText=s.backendOk?'✅ CONNECTED':'❌ NOT SET'}}
 let custSort='newest';
@@ -249,8 +295,8 @@ function updateRateUI(){let now=new Date();let ts=now.toLocaleDateString()+' '+n
 function updatePayMethods(){let dest=document.getElementById('destination').value;let svc=document.getElementById('service').value;let sel=document.getElementById('payMethod');if(dest==='south_africa'){if(svc==='airtime'){sel.innerHTML='<option value="mtn_momo_sa">MTN MoMo - SA Airtime Top-Up</option>'}else{sel.innerHTML='<option value="mtn_momo_sa">MTN MoMo - SA (Rands)</option>'}}else{if(svc==='airtime'){sel.innerHTML='<option value="econet_airtime">Econet Airtime Top-Up Only</option>'}else{sel.innerHTML='<option value="ecocash">EcoCash - Zim (USD)</option>'}}}
 function getWhatsApp(){let v=localStorage.getItem('zb_whatsapp')||'';return zbPhoneDigits(v);}
 function updateWhatsAppButtons(){let num=getWhatsApp();let btns=[document.getElementById('helpWhatsAppBtn'),document.getElementById('helpWhatsAppBtn2')];let prev=document.getElementById('whatsappPreview');if(num){let link='https://wa.me/'+num+'?text='+encodeURIComponent('Hi ZimBridge, I need help.');btns.forEach(b=>{if(b){b.style.display='inline-block';b.href=link}});document.getElementById('footerWhatsApp').innerHTML='Support via WhatsApp: <a href="'+link+'" target="_blank" style="color:#25D366;font-weight:700">Chat Now →</a>';if(prev){prev.style.display='inline-block';prev.href=link}let s=document.getElementById('whatsappSaved');if(s)s.innerHTML='✅ Saved: <b>+'+num+'</b>'}else{btns.forEach(b=>{if(b)b.style.display='none'});if(prev)prev.style.display='none'}}
-function saveWhatsApp(){let full=zbBuildPhone('whatsappCode','whatsappInput');if(!full||zbPhoneDigits(full).length<10){showToast('Select country code and enter your WhatsApp number');return}localStorage.setItem('zb_whatsapp',full);updateWhatsAppButtons();showToast('WhatsApp saved!');try{zbCloudPush(getOrders())}catch(e){}}
-updateWhatsAppButtons();updateModeUI();loadApiKeysToForm();updateBalanceUI();loadPayToToForm();updatePayToBox();
+async function saveWhatsApp(){let full=zbBuildPhone('whatsappCode','whatsappInput');if(!full||zbPhoneDigits(full).length<10){showToast('Select country code and enter your WhatsApp number');return}localStorage.setItem('zb_whatsapp',full);updateWhatsAppButtons();showToast('WhatsApp saved! Syncing safely...');try{ await saveSafeSettings({whatsapp:full}); }catch(e){} try{zbCloudPush(getOrders())}catch(e){}}
+updateWhatsAppButtons();updateModeUI();loadApiKeysToForm();updateBalanceUI();loadPayToToForm();updatePayToBox();loadSafeSettings();
 function getTxns(){try{return JSON.parse(localStorage.getItem('zb_txns')||"[]")}catch(e){return[]}}
 function saveTxns(t){localStorage.setItem('zb_txns',JSON.stringify(t))}
 function addTxn(t){let a=getTxns();a.push(Object.assign({time:Date.now(),date:new Date().toISOString().slice(0,10)},t));saveTxns(a)}
@@ -369,7 +415,6 @@ async function doCustSignup(){
   showToast('Welcome, '+name+'! Please Login.');
   custSwitchTab('login');
 }
-// ===== FIXED V21 - Forgot via SERVER, not browser =====
 async function sendCustResetCode(){
   let email=document.getElementById('custForgotEmail').value.trim().toLowerCase();
   if(!email){ showToast('Please enter your email first'); return; }
@@ -412,13 +457,21 @@ async function doOwnerSignup(){
   let exists = await zbOwnerExistsInCloud();
   if(exists){ showToast('⛔ Owner already exists. Please Login.'); switchTab('login'); return; }
   let name=document.getElementById('signupName').value.trim();let email=document.getElementById('signupEmail').value.trim().toLowerCase();let phone=zbBuildPhone('signupCode','signupPhone');let pass=document.getElementById('signupPass').value;let pass2=document.getElementById('signupPass2').value;
+  let motherDob=(document.getElementById('signupMotherDob')?.value||'').trim();
   if(!name||!email||!pass){showToast('Fill name, email, password');return}
   if(!phone||zbNormPhone(phone).length<9){showToast('Select country code and enter your WhatsApp number');return}
   if(pass.length<6){showToast('Password min 6');return}
   if(pass!==pass2){showToast('Passwords do not match');return}
+  if(!zbValidMotherDob(motherDob)){showToast('Mother DOB must be YYYY/MM/DD e.g. 1965/05/12');return}
+  showToast('Creating Owner...');
+  try{
+    let r=await fetch('/.netlify/functions/owner-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'signup',name,email,phone,pass,motherDob})});
+    let j=await r.json();
+    if(!j.ok){ showToast(j.error||'Owner signup failed'); if(j.error && j.error.indexOf('exists')>-1) switchTab('login'); return; }
+  }catch(e){ showToast('Could not create Owner in cloud. Check Netlify functions.'); return; }
   let owner={name,email,phone,whatsapp:phone,pass,created:Date.now(),wallet:0,fees:0,orders:0};
   localStorage.setItem('zb_owner',JSON.stringify(owner));localStorage.setItem('zb_owner_session','1');
-  showToast('Welcome, '+name+'!');
+  showToast('Welcome, '+name+'! Owner created on any phone.');
   try{ await zbCloudPush(getOrders()); }catch(e){}
   openDashboard(owner)
 }
@@ -427,31 +480,34 @@ async function doOwnerLogin(){
   let pass=document.getElementById('loginPass').value;
   if(!email||!pass){showToast('Enter email + password');return;}
   if(zbIsLocked(email)){ let mins = zbLockTimeLeft(email); if(confirm('⛔ OWNER Account LOCKED after 10 failed attempts.\nLocked for ' + mins + ' more mins.\n\nTap OK to Verify on YOUR WhatsApp.')){ zbOpenWhatsAppVerify(email, 'OWNER'); } return; }
+  showToast('Logging in as Owner...');
   try{
-    if(supabaseClient){
-      let {data:own} = await supabaseClient.from('zb_owner_data').select('*').eq('id',1).single();
-      if(own && own.data && own.data.owner){
-        let cloudOwner = JSON.parse(own.data.owner);
-        if(cloudOwner.email===email){
-          if(cloudOwner.pass!==pass){ let rec = zbRecordFail(email); showToast('Wrong password. Attempt ' + rec.count + '/10'); return; }
-          zbResetAttempts(email);
-          localStorage.setItem('zb_owner', own.data.owner);
-          localStorage.setItem('zb_owner_session','1');
-          if(own.data.balances) localStorage.setItem('zb_balances', own.data.balances);
-          if(own.data.txns) localStorage.setItem('zb_txns', own.data.txns);
-          if(own.data.payto) localStorage.setItem('zb_payto', own.data.payto);
-          if(own.data.whatsapp) localStorage.setItem('zb_whatsapp', own.data.whatsapp);
-          showToast('Welcome back, '+cloudOwner.name+'!');
-          openDashboard(cloudOwner); return;
-        }
+    let r=await fetch('/.netlify/functions/owner-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'login',email,pass})});
+    let j=await r.json();
+    if(j.ok && j.owner){
+      zbResetAttempts(email);
+      localStorage.setItem('zb_owner', JSON.stringify(j.owner));
+      localStorage.setItem('zb_owner_session','1');
+      if(j.settings){
+        if(j.settings.balances) localStorage.setItem('zb_balances', typeof j.settings.balances==='string'?j.settings.balances:JSON.stringify(j.settings.balances));
+        if(j.settings.payto) localStorage.setItem('zb_payto', typeof j.settings.payto==='string'?j.settings.payto:JSON.stringify(j.settings.payto));
+        if(j.settings.whatsapp) localStorage.setItem('zb_whatsapp', j.settings.whatsapp);
       }
+      showToast('Welcome back, '+j.owner.name+'!');
+      openDashboard(j.owner); return;
+    } else {
+      let rec = zbRecordFail(email);
+      if(rec.count >= 10){ showToast('⛔ OWNER LOCKED! Verify on YOUR WhatsApp.'); zbOpenWhatsAppVerify(email, 'OWNER'); }
+      else showToast((j.error||'Wrong password.')+' Attempt '+rec.count+'/10');
+      return;
     }
   }catch(e){}
+  // Fallback: local only (old phone)
   let raw=localStorage.getItem('zb_owner');
   if(!raw){showToast('No owner yet. Sign Up.');switchTab('signup');return}
   let owner=JSON.parse(raw);
-  if(owner.email!==email){ zbRecordFail(email); showToast('Email not found. Attempt ' + (zbGetAttempts(email)[email]?.count||1) + '/10'); return; }
-  if(owner.pass!==pass){ let rec = zbRecordFail(email); if(rec.count >= 10){ showToast('⛔ OWNER LOCKED! Verify on YOUR WhatsApp.'); zbOpenWhatsAppVerify(email, 'OWNER'); } else showToast('Wrong password. Attempt ' + rec.count + '/10'); return; }
+  if(owner.email!==email){ zbRecordFail(email); showToast('Email not found.'); return; }
+  if(owner.pass!==pass){ let rec = zbRecordFail(email); showToast('Wrong password. Attempt '+rec.count+'/10'); return; }
   zbResetAttempts(email);
   localStorage.setItem('zb_owner_session','1');showToast('Welcome back, '+owner.name+'!');openDashboard(owner);
 }
@@ -460,8 +516,30 @@ function ownerLogout(){localStorage.removeItem('zb_owner_session');backToSite();
 function addTestIncome(){let o=JSON.parse(localStorage.getItem('zb_owner')||"{}");o.wallet=(o.wallet||0)+100;o.fees=(o.fees||0)+8;o.orders=(o.orders||0)+1;localStorage.setItem('zb_owner',JSON.stringify(o));addTxn({amount:100,fee:8,label:'Test Income',type:'test'});try{zbCloudPush(getOrders())}catch(e){}openDashboard(o);showToast('Test income added')}
 function withdrawWallet(){showToast('Withdraw request sent. We will contact you.')}
 function showChangePass(){document.getElementById('changePassBox').classList.toggle('hidden')}
-function doChangePass(){let oldP=document.getElementById('oldPass').value;let np=document.getElementById('newPass2').value;let o=JSON.parse(localStorage.getItem('zb_owner')||"{}");if(o.pass!==oldP){showToast('Wrong old password');return}if(!np||np.length<6){showToast('New password min 6');return}o.pass=np;localStorage.setItem('zb_owner',JSON.stringify(o));try{zbCloudPush(getOrders())}catch(e){}showToast('Password changed!')}
-// ===== FIXED V21 - Owner Forgot via SERVER =====
+async function doChangePass(){let oldP=document.getElementById('oldPass').value;let np=document.getElementById('newPass2').value;let o=JSON.parse(localStorage.getItem('zb_owner')||"{}");if(o.pass!==oldP){showToast('Wrong old password');return}if(!np||np.length<6){showToast('New password min 6');return}o.pass=np;localStorage.setItem('zb_owner',JSON.stringify(o));try{ let r=await fetch('/.netlify/functions/owner-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'change-pass',email:o.email,oldPass:oldP,newPass:np})}); let j=await r.json(); if(!j.ok) showToast('Cloud password NOT updated: '+(j.error||'')); }catch(e){} try{zbCloudPush(getOrders())}catch(e){}showToast('Password changed!')}
+// ===== V22 - Owner Forgot via Mother DOB - NO email code =====
+async function verifyOwnerResetViaDob(){
+  let email=(document.getElementById('forgotEmail')?.value||'').trim().toLowerCase();
+  let motherDob=(document.getElementById('forgotMotherDob')?.value||'').trim();
+  let np=(document.getElementById('forgotNewPassDob')?.value||'');
+  if(!email){ showToast('Enter Owner email first'); return; }
+  if(!zbValidMotherDob(motherDob)){ showToast('Mother DOB must be YYYY/MM/DD e.g. 1965/05/12'); return; }
+  if(!np||np.length<6){ showToast('New password min 6'); return; }
+  showToast('Checking Mother DOB...');
+  try{
+    let r=await fetch('/.netlify/functions/owner-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'reset-via-dob',email,motherDob,newPassword:np})});
+    let j=await r.json();
+    if(j.ok){
+      try{ let o=JSON.parse(localStorage.getItem('zb_owner')||"{}"); if(o.email===email){ o.pass=np; localStorage.setItem('zb_owner',JSON.stringify(o)); } }catch(e){}
+      zbResetEmailAttempts(email); zbResetAttempts(email);
+      showToast('Password reset with Mother DOB! Login now on any phone.'); backToLogin();
+    } else if(j.error==='wrong-dob') showToast('Wrong Mother DOB. Must be exactly YYYY/MM/DD as set at Sign Up.');
+    else if(j.error==='not-found') showToast('No Owner with that email. Sign Up first, and set Mother DOB.');
+    else if(j.error==='no-dob-set') showToast('This Owner has NO Mother DOB saved yet. Use email code below, then Change Password + set DOB by re-creating Owner in Supabase. Or contact support.');
+    else showToast(j.error||'Reset failed. Try again.');
+  }catch(e){ showToast('Reset failed. Try again.'); }
+}
+// ===== FIXED V21 - Owner Forgot via SERVER email code (kept as backup) =====
 async function sendResetCode(){
   let email=document.getElementById('forgotEmail').value.trim().toLowerCase();
   if(!email){ showToast('Please enter your email first'); return; }
@@ -482,7 +560,7 @@ async function verifyResetCode(){
     let r=await fetch('/.netlify/functions/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'verify-reset',email,code:entered,newPassword:np})});
     let j=await r.json();
     if(j.ok){
-      try{ let o=JSON.parse(localStorage.getItem('zb_owner')||"{}"); if(o.email===email){ o.pass=np; localStorage.setItem('zb_owner',JSON.stringify(o)); try{zbCloudPush(getOrders())}catch(e){} } }catch(e){}
+      try{ let o=JSON.parse(localStorage.getItem('zb_owner')||"{}"); if(o.email===email){ o.pass=np; localStorage.setItem('zb_owner',JSON.stringify(o)); } }catch(e){}
       zbResetEmailAttempts(email); zbResetAttempts(email);
       showToast('Password reset! Login now.'); backToLogin();
     }
@@ -498,10 +576,10 @@ const ZB_CLOUD={binId:"",apiKey:""};
 function getZbOwnerKey(){return "";}
 function getZbKey(){return "";}
 function getZbPullKey(){return "";}
-function updateZbKeyStatus(){let el=document.getElementById('zbJsonKeyStatus');if(!el)return;el.innerText='✅ V21 LIVE - Supabase Auth.';}
-function saveZbJsonKey(){showToast('V21 LIVE: No Owner Key in browser. Keys in Netlify Env Vars.');}
-function clearZbJsonKey(){localStorage.removeItem('zb_jsonbin_key');localStorage.removeItem('zb_api_keys');showToast('V21 LIVE: Old browser keys cleared.');}
-function zbGetOwnerSettings(){let s={};try{s.payto=localStorage.getItem('zb_payto');s.balances=localStorage.getItem('zb_balances');s.whatsapp=localStorage.getItem('zb_whatsapp');s.bizEmail=localStorage.getItem('zb_businessEmail');s.bizPhone=localStorage.getItem('zb_businessPhone');s.bizAddr=localStorage.getItem('zb_businessAddress');s.owner=localStorage.getItem('zb_owner');s.txns=localStorage.getItem('zb_txns');}catch(e){}return s}
+function updateZbKeyStatus(){let el=document.getElementById('zbJsonKeyStatus');if(!el)return;el.innerText='✅ V22 LIVE - Supabase Auth.';}
+function saveZbJsonKey(){showToast('V22 LIVE: No Owner Key in browser. Keys in Netlify Env Vars.');}
+function clearZbJsonKey(){localStorage.removeItem('zb_jsonbin_key');localStorage.removeItem('zb_api_keys');showToast('V22 LIVE: Old browser keys cleared.');}
+function zbGetOwnerSettings(){let s={};try{s.payto=localStorage.getItem('zb_payto');s.balances=localStorage.getItem('zb_balances');s.whatsapp=localStorage.getItem('zb_whatsapp');s.bizEmail=localStorage.getItem('zb_businessEmail');s.bizPhone=localStorage.getItem('zb_businessPhone');s.bizAddr=localStorage.getItem('zb_businessAddress');s.txns=localStorage.getItem('zb_txns');}catch(e){}return s}
 function zbApplyOwnerSettings(s){if(!s)return;try{if(s.payto)localStorage.setItem('zb_payto',s.payto);if(s.balances)localStorage.setItem('zb_balances',s.balances);if(s.whatsapp)localStorage.setItem('zb_whatsapp',s.whatsapp);if(s.bizEmail)localStorage.setItem('zb_businessEmail',s.bizEmail);if(s.bizPhone)localStorage.setItem('zb_businessPhone',s.bizPhone);if(s.bizAddr)localStorage.setItem('zb_businessAddress',s.bizAddr);if(s.txns)localStorage.setItem('zb_txns',s.txns);if(typeof updatePayToBox==='function')updatePayToBox();if(typeof updateBalanceUI==='function')updateBalanceUI();if(typeof updateWhatsAppButtons==='function')updateWhatsAppButtons();if(typeof loadPayToToForm==='function')loadPayToToForm();}catch(e){}}
 async function zbCloudPush(orders){
   if(!supabaseClient){ return false; }
@@ -510,8 +588,9 @@ async function zbCloudPush(orders){
     for(let o of ords.slice(-50)){
       try{ await supabaseClient.from('zb_orders').upsert({id:o.id, receipt:o.receipt||"", email:o.email||"", data: o}); }catch(e){}
     }
-    try{ await supabaseClient.from('zb_settings').upsert({id:1, data: zbGetOwnerSettings()}); }catch(e){}
-    try{ await supabaseClient.from('zb_owner_data').upsert({id:1, data: zbGetOwnerSettings()}); }catch(e){}
+    // V22: DO NOT push zb_owner_data / zb_settings directly from browser - RLS locked.
+    // Owner Wallet sync goes via /.netlify/functions/settings (saveSafeSettings) only.
+    // Orders only are safe to push via ANON because zb_orders has allow-all policy.
     return true;
   }catch(e){ return false; }
 }
@@ -524,16 +603,8 @@ async function zbCloudPull(){
       arr.sort((a,b)=>a.id-b.id);
       localStorage.setItem('zb_orders', JSON.stringify(arr));
     }
-    try{ let {data:set} = await supabaseClient.from('zb_settings').select('*').eq('id',1).single(); if(set && set.data) zbApplyOwnerSettings(set.data); }catch(e){}
-    try{
-      let {data:own} = await supabaseClient.from('zb_owner_data').select('*').eq('id',1).single();
-      if(own && own.data){
-        zbApplyOwnerSettings(own.data);
-        if(own.data.owner && !localStorage.getItem('zb_owner')){
-          localStorage.setItem('zb_owner', own.data.owner);
-        }
-      }
-    }catch(e){}
+    // V22: Owner settings come via safe settings function, NOT direct zb_settings read
+    try{ await loadSafeSettings(); }catch(e){}
     return getOrders();
   }catch(e){ return getOrders(); }
 }
