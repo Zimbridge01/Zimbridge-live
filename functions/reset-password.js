@@ -1,5 +1,4 @@
-// REDEPLOY TRIGGER - no logic change
-// FIXED V3.1 - findUser now lists + searches, Supabase has no ?email= filter
+// FIXED V3.2 - Delete old code before insert, always use newest code
 const SUPABASE_URL = "https://xrpingjobhixpkrersgq.supabase.co";
 const EMAILJS_SERVICE = "service_uzg4zyo";
 const EMAILJS_TEMPLATE = "template_xoe2ztx";
@@ -36,7 +35,9 @@ exports.handler = async (event) => {
       if (!user) return { statusCode: 200, headers, body: JSON.stringify({ ok: true }) };
       const newCode = Math.floor(100000 + Math.random() * 900000).toString();
       const expires = Date.now() + 10 * 60 * 1000;
-      await supa('/rest/v1/zb_reset_codes', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ email: em, code: newCode, expires_at: expires, attempts: 0, locked_until: 0, created_at: Date.now() }) });
+      // FIX: Delete ALL old codes first, so only 1 row exists
+      await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em), { method: 'DELETE' });
+      await supa('/rest/v1/zb_reset_codes', { method: 'POST', body: JSON.stringify({ email: em, code: newCode, expires_at: expires, attempts: 0, locked_until: 0, created_at: Date.now() }) });
       try {
         const er = await fetch('https://api.emailjs.com/api/v1.0/email/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ service_id: EMAILJS_SERVICE, template_id: EMAILJS_TEMPLATE, user_id: EMAILJS_PUBLIC, accessToken: EMAILJS_PRIVATE, template_params: { code: newCode, to_email: em, email: em } }) });
         console.log('EMAILJS status', er.status);
@@ -45,13 +46,14 @@ exports.handler = async (event) => {
     }
     if (action === 'verify-reset') {
       if (!code || !newPassword || newPassword.length < 6) return { statusCode: 400, headers, body: JSON.stringify({ ok: false, error: 'input' }) };
-      const r = await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em) + '&select=*', { method: 'GET' });
+      // FIX: Get NEWEST row first
+      const r = await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em) + '&select=*&order=created_at.desc&limit=1', { method: 'GET' });
       const rows = await r.json().catch(() => []);
       const row = rows && rows[0];
       if (!row) return { statusCode: 400, headers, body: JSON.stringify({ ok: false, error: 'wrong-code', attempts: 0 }) };
       if (row.locked_until && Date.now() < row.locked_until) return { statusCode: 429, headers, body: JSON.stringify({ ok: false, error: 'locked' }) };
       if (Date.now() > row.expires_at) return { statusCode: 400, headers, body: JSON.stringify({ ok: false, error: 'expired' }) };
-      if (String(row.code) !== String(code).trim()) {
+      if (String(row.code).trim() !== String(code).trim()) {
         const att = (row.attempts || 0) + 1;
         const locked = att >= 10 ? Date.now() + 15 * 60 * 1000 : 0;
         await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em), { method: 'PATCH', body: JSON.stringify({ attempts: att, locked_until: locked }) });
