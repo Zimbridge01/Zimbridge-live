@@ -1,4 +1,4 @@
-// FIXED V3.2 - Delete old code before insert, always use newest code
+// FIXED V3.2 - bigint dates, delete old code first
 const SUPABASE_URL = "https://xrpingjobhixpkrersgq.supabase.co";
 const EMAILJS_SERVICE = "service_uzg4zyo";
 const EMAILJS_TEMPLATE = "template_xoe2ztx";
@@ -35,7 +35,6 @@ exports.handler = async (event) => {
       if (!user) return { statusCode: 200, headers, body: JSON.stringify({ ok: true }) };
       const newCode = Math.floor(100000 + Math.random() * 900000).toString();
       const expires = Date.now() + 10 * 60 * 1000;
-      // FIX: Delete ALL old codes first, so only 1 row exists
       await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em), { method: 'DELETE' });
       await supa('/rest/v1/zb_reset_codes', { method: 'POST', body: JSON.stringify({ email: em, code: newCode, expires_at: expires, attempts: 0, locked_until: 0, created_at: Date.now() }) });
       try {
@@ -46,7 +45,6 @@ exports.handler = async (event) => {
     }
     if (action === 'verify-reset') {
       if (!code || !newPassword || newPassword.length < 6) return { statusCode: 400, headers, body: JSON.stringify({ ok: false, error: 'input' }) };
-      // FIX: Get NEWEST row first
       const r = await supa('/rest/v1/zb_reset_codes?email=eq.' + encodeURIComponent(em) + '&select=*&order=created_at.desc&limit=1', { method: 'GET' });
       const rows = await r.json().catch(() => []);
       const row = rows && rows[0];
