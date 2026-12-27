@@ -1,6 +1,6 @@
 // functions/settings.js - SAFE settings sync
 // Browser NEVER touches zb_owner_data / zb_settings directly
-// Only this function uses SERVICE key, and it NEVER returns owner password
+// Only this function uses SERVICE key, and it NEVER returns owner password or motherDob
 
 exports.handler = async (event) => {
   const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -18,17 +18,18 @@ exports.handler = async (event) => {
     // ---------- GET = Customer / Owner reading SAFE settings ----------
     // Usage: /.netlify/functions/settings
     if (event.httpMethod === 'GET') {
-      // Read zb_settings
       const res = await fetch(`${SUPABASE_URL}/rest/v1/zb_settings?select=data&limit=1`, {
         headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` }
       });
       const rows = await res.json();
       const full = rows[0]?.data || {};
 
-      // Return ONLY safe fields - NEVER owner.pass, NEVER owner email password
+      // full may be flat {payto, balances} or nested {owner:{payto}} - handle both
       const safe = {
         businessName: full.businessName || full.owner?.businessName || 'ZimBridge',
-        businessEmail: full.businessEmail || full.owner?.email || '',
+        businessEmail: full.businessEmail || full.bizEmail || full.owner?.businessEmail || '',
+        businessPhone: full.businessPhone || full.bizPhone || full.owner?.businessPhone || '',
+        businessAddress: full.businessAddress || full.bizAddr || full.owner?.businessAddress || '',
         whatsapp: full.whatsapp || full.owner?.whatsapp || '',
         payto: full.payto || full.owner?.payto || {},
         balances: full.balances || full.owner?.balances || {},
@@ -36,6 +37,10 @@ exports.handler = async (event) => {
         rates: full.rates || {},
         updated_at: full.updated_at || new Date().toISOString()
       };
+
+      // payto / balances may be JSON strings - parse them
+      if (typeof safe.payto === 'string') { try { safe.payto = JSON.parse(safe.payto); } catch (e) {} }
+      if (typeof safe.balances === 'string') { try { safe.balances = JSON.parse(safe.balances); } catch (e) {} }
 
       return { statusCode: 200, headers, body: JSON.stringify({ ok: true, settings: safe }) };
     }
@@ -53,10 +58,11 @@ exports.handler = async (event) => {
         headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` }
       });
       const checkRows = await checkRes.json();
-      const owner = checkRows[0]?.data?.owner || {};
+      let owner = checkRows[0]?.data?.owner || {};
+      // FIX: owner is stored as JSON STRING in Supabase, not object - parse it
+      if (typeof owner === 'string') { try { owner = JSON.parse(owner); } catch (e) { owner = {}; } }
 
-      // Owner login uses email + pass stored in zb_owner_data
-      if (owner.email !== ownerEmail || owner.pass !== ownerPass) {
+      if (owner.email !== ownerEmail.toLowerCase().trim() || owner.pass !== ownerPass) {
         return { statusCode: 403, headers, body: JSON.stringify({ ok: false, error: 'Owner auth failed' }) };
       }
 
@@ -79,7 +85,7 @@ exports.handler = async (event) => {
         saveRes = await fetch(`${SUPABASE_URL}/rest/v1/zb_settings`, {
           method: 'POST',
           headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=representation' },
-          body: JSON.stringify({ data: newData })
+          body: JSON.stringify({ id: 1, data: newData })
         });
       }
 
